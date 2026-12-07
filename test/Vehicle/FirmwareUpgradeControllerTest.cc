@@ -1,12 +1,80 @@
 #include "FirmwareUpgradeControllerTest.h"
 
 #include <QtCore/QFile>
+#include <QtCore/QScopeGuard>
 #include <QtCore/QTemporaryDir>
 #include <QtCore/QTextStream>
+#include <QtNetwork/QNetworkProxy>
+#include <QtNetwork/QTcpServer>
+#include <QtQuick/QQuickItem>
 #include <QtTest/QSignalSpy>
+#include <QtTest/QTest>
 
 #include "FirmwareImage.h"
 #include "FirmwareUpgradeController.h"
+#include "PX4FirmwareUpgradeThread.h"
+#include "QGCFileDownload.h"
+
+namespace {
+class FirmwareUpgradeStatusLogStub : public QQuickItem
+{
+    Q_OBJECT
+
+public slots:
+    void append(const QString&) {}
+};
+} // namespace
+
+void FirmwareUpgradeControllerTest::_px4FirmwareUrlsForFMUv6_data()
+{
+    using Controller = FirmwareUpgradeController;
+    QTest::addColumn<int>("boardId");
+    QTest::addColumn<Controller::FirmwareBuildType_t>("channel");
+    QTest::addColumn<QString>("directory");
+    QTest::addColumn<QString>("firmwareFile");
+
+    const auto addBoardRows = [](int boardId, const QString& firmwareFile) {
+        QTest::addRow("%d-stable", boardId) << boardId << Controller::StableFirmware << QStringLiteral("stable")
+                                           << firmwareFile;
+        QTest::addRow("%d-beta", boardId) << boardId << Controller::BetaFirmware << QStringLiteral("beta")
+                                         << firmwareFile;
+        QTest::addRow("%d-master", boardId) << boardId << Controller::DeveloperFirmware << QStringLiteral("master")
+                                           << firmwareFile;
+    };
+
+    addBoardRows(53, QStringLiteral("px4_fmu-v6x_default.px4"));
+    addBoardRows(56, QStringLiteral("px4_fmu-v6c_default.px4"));
+    addBoardRows(5407, QStringLiteral("holybro_fmu-v6x_default.px4"));
+    addBoardRows(5408, QStringLiteral("holybro_fmu-v6c_default.px4"));
+}
+
+void FirmwareUpgradeControllerTest::_px4FirmwareUrlsForFMUv6()
+{
+    using Controller = FirmwareUpgradeController;
+    QFETCH(int, boardId);
+    QFETCH(Controller::FirmwareBuildType_t, channel);
+    QFETCH(QString, directory);
+    QFETCH(QString, firmwareFile);
+
+    // Keep firmware and constructor metadata requests on loopback without serving a response.
+    QTcpServer proxy;
+    QVERIFY(proxy.listen(QHostAddress::LocalHost));
+    const auto previousProxy = QNetworkProxy::applicationProxy();
+    const auto restoreProxy = qScopeGuard([previousProxy] { QNetworkProxy::setApplicationProxy(previousProxy); });
+    QNetworkProxy::setApplicationProxy(
+        QNetworkProxy(QNetworkProxy::HttpProxy, proxy.serverAddress().toString(), proxy.serverPort()));
+
+    FirmwareUpgradeStatusLogStub statusLog;
+    Controller controller;
+    controller.setStatusLog(&statusLog);
+    controller._startFlashWhenBootloaderFound = false;
+    emit controller._threadController->foundBoardInfo(5, boardId, 2 * 1024 * 1024);
+    controller.flash(Controller::AutoPilotStackPX4, channel, Controller::DefaultVehicleFirmware);
+
+    QVERIFY(controller._activeDownloader);
+    QCOMPARE(controller._activeDownloader->url(),
+             QUrl(QStringLiteral("http://px4-travis.s3.amazonaws.com/Firmware/%1/%2").arg(directory, firmwareFile)));
+}
 
 void FirmwareUpgradeControllerTest::_manifestCompleteErrorClearsDownloadingState()
 {
@@ -219,3 +287,5 @@ void FirmwareUpgradeControllerTest::_binImageSizeMustBeMultipleOf4()
 }
 
 UT_REGISTER_TEST(FirmwareUpgradeControllerTest, TestLabel::Unit, TestLabel::Vehicle)
+
+#include "FirmwareUpgradeControllerTest.moc"

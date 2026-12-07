@@ -7,6 +7,8 @@ class FirmwareUpgradeControllerTest : public UnitTest
     Q_OBJECT
 
 private slots:
+    void _px4FirmwareUrlsForFMUv6_data();
+    void _px4FirmwareUrlsForFMUv6();
     void _manifestCompleteErrorClearsDownloadingState();
     void _manifestCompleteBadJsonClearsDownloadingState();
     void _manifestCompleteValidJsonPopulatesManifestInfo();
